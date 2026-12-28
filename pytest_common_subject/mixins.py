@@ -17,6 +17,33 @@ __all__ = [
 V = TypeVar('V')
 
 
+def _mark_late(fixture_definition):
+    """Apply ``@pytest.mark.late`` after ``pytest.fixture()`` has built it.
+
+    pytest >= 8.4 rejects marks applied to a fixture function (a hard
+    error in 9.x, ``PytestRemovedIn9Warning`` in 8.4+), so the mark must
+    be attached to the function that pytest's ``FixtureDef`` will point
+    at -- which is not the object returned by ``pytest.fixture()``:
+
+    * pytest >= 8.4: ``FixtureFunctionDefinition._fixture_function``
+    * pytest < 8.4: the wrapper returned by ``pytest.fixture()``, whose
+      original function lives under ``__pytest_wrapped__.obj``.
+
+    Attaching the mark to the returned object instead is rejected on
+    pytest 9 and, before 8.4, would mark the wrapper rather than the
+    underlying function, so ``common_subject_rval`` would no longer be
+    evaluated last. See issue #8.
+    """
+    target = getattr(fixture_definition, '_fixture_function', None)
+    if target is None:
+        wrapped = getattr(fixture_definition, '__pytest_wrapped__', None)
+        target = getattr(wrapped, 'obj', wrapped)
+    if target is None:
+        target = getattr(fixture_definition, '__wrapped__', fixture_definition)
+    pytest.mark.late(target)
+    return fixture_definition
+
+
 class CommonSubjectTestMixin:
     """Abstract mixin for test contexts revolving around a common target
 
@@ -80,8 +107,6 @@ class CommonSubjectTestMixin:
         return False
 
     @pytest.fixture(autouse=True)
-    @pytest.mark.late  # this ensures the fixture is executed at end of setup
-                       # NOTE: this MUST be placed after pytest.fixture
     def common_subject_rval(self,
                             is_common_subject_deferred: bool,
                             call_common_subject: Callable[[], V],
@@ -103,6 +128,10 @@ class CommonSubjectTestMixin:
             )
 
         return call_common_subject()
+
+    # Mark `late` after pytest.fixture() has built the fixture, so the
+    # mark lands on the function FixtureDef will point at (see _mark_late).
+    common_subject_rval = _mark_late(common_subject_rval)
 
     @pytest.fixture
     def call_common_subject(self,
@@ -191,8 +220,6 @@ class AsyncCommonSubjectTestMixin(CommonSubjectTestMixin):
             'Please override the `common_subject` fixture and provide a callable.')
 
     @pytest.fixture(autouse=True)
-    @pytest.mark.late  # this ensures the fixture is executed at end of setup
-                       # NOTE: this MUST be placed after pytest.fixture
     async def common_subject_rval(
         self,
         is_common_subject_deferred: bool,
@@ -219,6 +246,10 @@ class AsyncCommonSubjectTestMixin(CommonSubjectTestMixin):
             return await result
         else:
             return result
+
+    # Mark `late` after pytest.fixture() has built the fixture, so the
+    # mark lands on the function FixtureDef will point at (see _mark_late).
+    common_subject_rval = _mark_late(common_subject_rval)
 
     @pytest.fixture
     def call_common_subject(self,
